@@ -110,7 +110,7 @@ var interviewOptions = builder.Configuration
     .GetSection("Interview")
     .Get<InterviewOptions>();
 
-if (interviewOptions.UseMockService)
+if (interviewOptions!.UseMockService)
 {
     builder.Services.AddScoped<IInterviewLLMService, MockLLMInterviewService>();
 }

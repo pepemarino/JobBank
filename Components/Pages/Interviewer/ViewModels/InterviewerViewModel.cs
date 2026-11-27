@@ -141,7 +141,7 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
 
             RequestScrollToBottom = true;
             var userId = await _identityService.GetUserIdAsync();
-            var userSettings = await _userSettings.GetUserSettingAsync(userId);
+            var userSettings = await _userSettings.GetUserSettingAsync(userId!);
 
             var userResponse = new UserJobApplicantDTO
             {

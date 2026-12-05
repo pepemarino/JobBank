@@ -1,5 +1,7 @@
-﻿using JobBank.Management;
+﻿using AutoMapper;
+using JobBank.Management;
 using JobBank.Management.Abstraction;
+using JobBank.Management.DTO.Interview;
 using JobBank.Management.Interview;
 using JobBank.ModelsDTO;
 using JobBank.Services.Abstraction;
@@ -10,46 +12,39 @@ using System.Text.Json;
 
 namespace JobBank.Components.Pages.Interviewer.ViewModels
 {
-    public partial class InterviewerViewModel : IInterviewerViewModel
+    public partial class InterviewerViewModel(
+        IJobPostService _jobPostService,
+        IProtectedLocalStoreService<InterviewState> _interviewStateStore,
+        IInterviewLLMService _llmInterviewService,
+        PrompService _prompService,
+        IConfiguration _appsettings,
+        IInterviewService _interviewService,
+        IIdentityService _identityService,
+        IProtectedLocalStoreService<List<ChatMessage>> _interviewMessagesStore,
+        TrainerChannel _channel,
+        ILogger<InterviewerViewModel> _logger,
+        IUserSettingService _userSettings,
+        IMapper _mapper) : IInterviewerViewModel
     {
-        private readonly IJobPostService _jobPostService;
-        private readonly IProtectedLocalStoreService<InterviewState> _interviewStateStore;
-        private readonly IProtectedLocalStoreService<List<ChatMessage>> _interviewMessagesStore;
-        private readonly IInterviewLLMService _llmInterviewService;
-        private readonly IInterviewService _interviewService;
-        private readonly IConfiguration _appsettings;
-        private readonly IIdentityService _identityService;
-        private readonly ILogger<InterviewerViewModel> _logger;
-        private readonly TrainerChannel Channel;
-        private readonly IUserSettingService _userSettings;
-        private readonly PrompService _prompService;
-
-        public InterviewerViewModel(
-            IJobPostService jobPostService,
-            IProtectedLocalStoreService<InterviewState> interviewStateStore,
-            IInterviewLLMService llmInterviewService,
-            PrompService prompService,
-            IConfiguration appsettings,
-            IInterviewService interviewService,
-            IIdentityService identityService,
-            IProtectedLocalStoreService<List<ChatMessage>> interviewMessagesStore,
-            TrainerChannel channel,
-            ILogger<InterviewerViewModel> logger,
-            IUserSettingService userSettings)
+        private int maxQuestions =
+            Math.Max(1, _appsettings.GetValue<int>("Interview:InterviewMaxQuestion", 3));
+        
+        private UserModelPropertiesDTO? _userModelProperties;
+        private async Task<UserModelPropertiesDTO> GetUserModelPropertiesDTOAsync()
         {
-            _jobPostService = jobPostService;
-            _interviewStateStore = interviewStateStore;
-            _llmInterviewService = llmInterviewService;
-            _appsettings = appsettings;
-            maxQuestions = _appsettings.GetValue<int>("Interview:InterviewMaxQuestion", 3);
+            if (_userModelProperties is not null)
+                return _userModelProperties;
 
-            _prompService = prompService;
-            _interviewService = interviewService;
-            _identityService = identityService;
-            _interviewMessagesStore = interviewMessagesStore;
-            Channel = channel;
-            _logger = logger;
-            _userSettings = userSettings;
+            var jobBankUser = await _identityService.GetCurrentUserDetailsAsync();
+            if (jobBankUser is not null)
+            {
+                _userModelProperties = _mapper.Map<UserModelPropertiesDTO>(jobBankUser);
+                return _userModelProperties;
+            }
+
+            var errorMessage = "Get User Integration Properties: User is not authenticated";
+            _logger.LogError(errorMessage);
+            throw new InvalidOperationException(errorMessage);
         }
 
         #region Interview State Tracking
@@ -140,8 +135,7 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
             History.Add(new ChatMessage(InterviewRole.User.ToString(), InterviewAnswer, DateTime.Now));
 
             RequestScrollToBottom = true;
-            var userId = await _identityService.GetUserIdAsync();
-            var userSettings = await _userSettings.GetUserSettingAsync(userId);
+            var userModelProperties = await GetUserModelPropertiesDTOAsync();
 
             var userResponse = new UserJobApplicantDTO
             {
@@ -152,16 +146,16 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
                 WeakAreas = WeakAreas,
                 CoveredTopics = CoveredTopics,
                 Evaluations = Evaluations,
-                UserId = userId
+                UserId = userModelProperties!.UserId
             };
 
             InterviewAnswer = string.Empty;
-            IsProcessing = true;            
+            IsProcessing = true;
 
             try
             {
                 var llmResponse = await _llmInterviewService.GetInterviewerAnalysisAsync(userResponse, InterviewPrompt);
-                if(llmResponse == null)
+                if (llmResponse == null)
                 {
                     _logger.LogWarning("LLM service returned null response for JobPostId: {JobPostId}", JobPostId);
                     ResponseMessage = "Sorry, something went wrong with processing your answer. Please try again.";
@@ -180,9 +174,9 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
                 QuestionCount++;
 
                 if (IsInterviewCompleted)
-                {                    
+                {
                     ResponseMessage = "Interview completed. Thank you for your time!";
-                    
+
                     var metadata = new InterviewMetadata
                     {
                         CoveredTopics = CoveredTopics,
@@ -193,7 +187,7 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
                     var interviewDto = new InterviewDTO
                     {
                         JobPostId = JobPostId,
-                        UserId = userId,
+                        UserId = userModelProperties!.UserId,
                         Prompt = InterviewPrompt,
                         CreatedDateUtc = DateTime.UtcNow,
                         StartedAtUtc = History.Min(m => m.Timestamp),
@@ -209,29 +203,29 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
 
                     await _interviewService.AddInterviewAsync(interviewDto);
 
-                    await Channel.Writer.WriteAsync(new TrainerRequest(interviewDto.Id, userId));
+                    await _channel.Writer.WriteAsync(new TrainerRequest(interviewDto.Id, userModelProperties!.UserId));
 
                     await _interviewStateStore.ClearAsync($"interview-state-{JobPostId}");
                     await _interviewMessagesStore.SaveAsync($"interview-messages-{interviewDto.Id}-{JobPostId}", History);
 
                     _logger.LogInformation("Interview completed for JobPostId: {JobPostId}, UserId: {UserId}, Score: {Score}/{MaxScore}",
-                        JobPostId, userId, Evaluations.Sum(e => e.Score * e.Weight), Evaluations.Sum(e => e.Weight));
+                        JobPostId, userModelProperties!.UserId, Evaluations.Sum(e => e.Score * e.Weight), Evaluations.Sum(e => e.Weight));
 
                     return;
                 }
-                                                
+
                 await SaveToBrowserInterviewStateAsync();
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error processing answer for JobPostId: {JobPostId}, QuestionCount: {QuestionCount}", 
+                _logger.LogError(ex, "Error processing answer for JobPostId: {JobPostId}, QuestionCount: {QuestionCount}",
                     JobPostId, QuestionCount);
                 ResponseMessage = "An unexpected error occurred. Please try again.";
             }
             finally
             {
                 IsProcessing = false;
-                OnRequestUIUpdate?.Invoke();                
+                OnRequestUIUpdate?.Invoke();
             }
         }
 
@@ -273,13 +267,13 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
                 return;
             }
 
-            if (state is null) 
+            if (state is null)
             {
                 _logger.LogDebug("No persisted interview state found for JobPostId: {JobPostId}", JobPostId);
                 return;
             }
 
-            if (state.JobPostId != JobPostId) 
+            if (state.JobPostId != JobPostId)
             {
                 _logger.LogWarning("JobPostId mismatch in persisted state. Expected: {Expected}, Found: {Found}", JobPostId, state.JobPostId);
                 return;
@@ -292,7 +286,7 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
             CoveredTopics = state.CoveredTopics;
             WeakAreas = state.WeakAreas;
             Evaluations = state.Evaluations;
-            
+
             IsJobDescriptionAvailable = !string.IsNullOrEmpty(JobDescription);
             _logger.LogInformation("Restored interview state from browser storage for JobPostId: {JobPostId}, Question: {QuestionCount}/{MaxQuestions}",
                 JobPostId, QuestionCount, maxQuestions);
@@ -320,14 +314,14 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
 
         public async Task InitializeAsync()
         {
-            if (JobPostId <= 0) 
+            if (JobPostId <= 0)
             {
                 _logger.LogWarning("InitializeAsync called with invalid JobPostId: {JobPostId}", JobPostId);
                 return;
             }
 
             try
-            {                   
+            {
                 IsProcessing = true;
                 ResponseMessage = string.Empty;
                 var jobPost = await _jobPostService.GetJobPostByIdAsync(JobPostId);
@@ -338,18 +332,12 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
                     return;
                 }
 
-                var userId = await _identityService.GetUserIdAsync();
-                if (userId == null)
-                {
-                    _logger.LogWarning("User not authenticated for JobPostId: {JobPostId}", JobPostId);
-                    ResponseMessage = "User not authenticated.";
-                    return;
-                }
+                var userModelPropertiesDTO = await GetUserModelPropertiesDTOAsync();                
 
-                var usrSettings = await _userSettings.GetUserSettingAsync(userId);
+                var usrSettings = await _userSettings.GetUserSettingAsync(userModelPropertiesDTO!.UserId);
                 if (usrSettings == null)
                 {
-                    _logger.LogWarning("User settings not found for UserId: {UserId}", userId);
+                    _logger.LogWarning("User settings not found for UserId: {UserId}", userModelPropertiesDTO!.UserId);
                     ResponseMessage = "User settings not found.";
                     return;
                 }
@@ -362,12 +350,13 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
                 JobDescription = jobPost.Description ?? "No job description provided. Interview not available.";
 
                 IsJobDescriptionAvailable = !string.IsNullOrEmpty(jobPost.Description);
-                if (!IsJobDescriptionAvailable) 
+                if (!IsJobDescriptionAvailable)
                 {
                     _logger.LogWarning("Job post has no description for JobPostId: {JobPostId}", JobPostId);
                     return;
                 }
 
+                var userModelProperties = await GetUserModelPropertiesDTOAsync();
                 var response = await _llmInterviewService.GetInterviewerAnalysisAsync(
                     new UserJobApplicantDTO
                     {
@@ -378,7 +367,7 @@ namespace JobBank.Components.Pages.Interviewer.ViewModels
                         IsInterviewCompleted = false,
                         WeakAreas = WeakAreas,
                         CoveredTopics = CoveredTopics,
-                        UserId = await _identityService.GetUserIdAsync()
+                        UserId = userModelProperties.UserId,
                     }, InterviewPrompt);
 
                 if (response?.AgentQuestion == null)

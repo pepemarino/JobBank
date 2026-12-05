@@ -1,4 +1,6 @@
-﻿namespace JobBank.Management.Interview
+﻿using JobBank.Management.DTO.Interview;
+
+namespace JobBank.Management.Interview
 {
     public class InterviewerLLMDTO
     {

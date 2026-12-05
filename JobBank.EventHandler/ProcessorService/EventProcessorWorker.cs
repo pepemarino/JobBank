@@ -83,43 +83,51 @@ namespace JobBank.EventHandler.ProcessorService
         {
             using var scope = _scopeFactory.CreateScope();
             var dbContext = scope.ServiceProvider.GetRequiredService<EmploymentBankContext>();
+            var strategy = dbContext.Database.CreateExecutionStrategy();
 
-            // Fetch batch eagerly
-            var events = await dbContext.RejectionEvents
-                .Where(e => !e.IsProcessed)
-                .OrderBy(e => e.EventDate)
-                .Take(2000)
-                .ToListAsync(token);
+            int records = 0;
 
-            if (events.Count == 0)
-                return 0;
-
-            using var tx = await dbContext.Database.BeginTransactionAsync(token);
-
-            foreach (var evt in events)
+            await strategy.ExecuteAsync(async () =>
             {
-                try
+                dbContext.ChangeTracker.Clear();
+
+                var events = await dbContext.RejectionEvents
+                    .Where(e => !e.IsProcessed)
+                    .OrderBy(e => e.EventDate)
+                    .Take(2000)
+                    .ToListAsync(token);
+
+                if (events.Count == 0)
                 {
-                    // Write to channel (may block if bounded)
-                    await _analysisChannel.Writer.WriteAsync(
-                        new AnalysisRequest(evt.JobId, evt.UserId),
-                        token);
-
-                    // Mark processed only AFTER successful enqueue
-                    evt.IsProcessed = true;
+                    records = 0;
+                    return;
                 }
-                catch (Exception ex)
+
+                await using var tx = await dbContext.Database.BeginTransactionAsync(token);
+
+                foreach (var evt in events)
                 {
-                    _logger.LogError(ex,
-                        "Error processing event for JobId {JobId}. Event will not be marked processed.",
-                        evt.JobId);
+                    try
+                    {
+                        await _analysisChannel.Writer.WriteAsync(
+                            new AnalysisRequest(evt.JobId, evt.UserId),
+                            token);
+
+                        evt.IsProcessed = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex,
+                            "Error processing event for JobId {JobId}. Event will not be marked processed.",
+                            evt.JobId);
+                    }
                 }
-            }
 
-            var saved = await dbContext.SaveChangesAsync(token);
-            await tx.CommitAsync(token);
+                records = await dbContext.SaveChangesAsync(token);
+                await tx.CommitAsync(token);
+            });
 
-            return saved;
+            return records;
         }
 
         private async Task<bool> HasRunTodayAsync(CancellationToken token)

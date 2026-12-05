@@ -3,15 +3,8 @@ using JobBank.StartUpServices;
 
 namespace JobBank.Services
 {
-    public class LLMProvider : ILLMProvider
+    public class LLMProvider(PrompService _prompService) : ILLMProvider
     {
-        private readonly PrompService _prompService;
-
-        public LLMProvider(PrompService prompService)
-        {
-            _prompService = prompService;
-        }
-
         // Central check for availability
         public bool IsAvailable =>
             _prompService.LLMEnabled &&

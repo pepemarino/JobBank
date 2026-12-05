@@ -26,14 +26,6 @@ namespace JobBank.Management
 
         public async Task<InterviewerLLMDTO> GetInterviewerAnalysisAsync(UserJobApplicantDTO userDTO, string prompt)
         {
-            var canAnalyse = await _llmManager.IsAvailableAsync(userDTO.UserId);
-            if (!canAnalyse)
-            {
-                var message = $"LLM analysis is not available for user {userDTO.UserId}.";
-                _logger.LogError("{message}: Model {_llmModel}, Version {_version}", message, _llmModel, _version);
-                throw new InvalidOperationException(message);
-            }
-
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(_timeout));
 
             try

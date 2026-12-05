@@ -2,8 +2,6 @@
 {
     public partial class InterviewerViewModel
     {
-        private readonly int maxQuestions;
-
         private const string InterviewPrompt = @"
 You are an AI interviewer conducting a structured job interview.
 

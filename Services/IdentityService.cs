@@ -6,17 +6,11 @@ using System.Security.Claims;
 
 namespace JobBank.Services
 {
-    public class IdentityService : IIdentityService
+    public class IdentityService(
+            AuthenticationStateProvider _authStateProvider,
+            UserManager<JobBankUser> _userManager) : IIdentityService
     {
-        private readonly AuthenticationStateProvider _authStateProvider;
-        private readonly UserManager<JobBankUser> _userManager;
-        public IdentityService(
-            AuthenticationStateProvider authStateProvider,
-            UserManager<JobBankUser> userManager)
-        {
-            _authStateProvider = authStateProvider;
-            _userManager = userManager;
-        }
+        private JobBankUser? _cachedCurrentUser;
 
         public async Task<ClaimsPrincipal> GetCurrentUserAsync()
         {
@@ -52,10 +46,15 @@ namespace JobBank.Services
 
         public async Task<JobBankUser?> GetCurrentUserDetailsAsync()
         {
+            if (_cachedCurrentUser is not null)
+                return _cachedCurrentUser;
+
             var userId = await GetUserIdAsync();
-            if (userId == null)
+            if (userId is null)
                 return null;
-            return await _userManager.FindByIdAsync(userId);
+
+            _cachedCurrentUser = await _userManager.FindByIdAsync(userId);
+            return _cachedCurrentUser;
         }
     }
 }
